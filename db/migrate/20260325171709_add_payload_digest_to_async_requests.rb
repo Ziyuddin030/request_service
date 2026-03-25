@@ -52,4 +52,3 @@ class AddPayloadDigestToAsyncRequests < ActiveRecord::Migration[8.1]
     end
   end
 end
-

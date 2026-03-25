@@ -3,7 +3,7 @@ module AsyncRequests
   class CreateRequestPayload
     def self.prepare(raw_payload)
       normalized = normalize(raw_payload)
-      [normalized, Utils::PayloadDigest.call(normalized)]
+      [ normalized, Utils::PayloadDigest.call(normalized) ]
     end
 
     def self.normalize(payload)

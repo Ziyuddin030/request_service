@@ -126,7 +126,7 @@ class AsyncRequestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal record.id, body["id"]
     assert_equal "pending", body["status"]
 
-    assert_equal 1, AsyncRequest.where(idempotency_key: ["idem-payload-dup-1", "idem-payload-dup-2"]).count
+    assert_equal 1, AsyncRequest.where(idempotency_key: [ "idem-payload-dup-1", "idem-payload-dup-2" ]).count
   end
 
   test "same payload with different idempotency keys creates new row if completed/cancelled" do
@@ -187,7 +187,7 @@ class AsyncRequestsControllerTest < ActionDispatch::IntegrationTest
     assert_not_equal failed.id, body["id"]
     assert_equal "pending", body["status"]
 
-    assert_equal 2, AsyncRequest.where(idempotency_key: ["idem-failed-1", "idem-failed-2"]).count
+    assert_equal 2, AsyncRequest.where(idempotency_key: [ "idem-failed-1", "idem-failed-2" ]).count
     assert_equal 1, AsyncRequests::ProcessJob.jobs.size
   end
 
@@ -375,4 +375,3 @@ class AsyncRequestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "bad_request", body["error"]
   end
 end
-

@@ -11,4 +11,3 @@ class CreateAsyncRequests < ActiveRecord::Migration[8.1]
     add_index :async_requests, :idempotency_key, unique: true
   end
 end
-

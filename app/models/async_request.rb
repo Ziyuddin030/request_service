@@ -36,4 +36,3 @@ class AsyncRequest < ApplicationRecord
     errors.add(:payload, "exceeds maximum serialized size (#{MAX_PAYLOAD_JSON_BYTES} bytes)")
   end
 end
-

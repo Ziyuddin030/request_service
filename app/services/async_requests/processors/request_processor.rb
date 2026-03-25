@@ -17,4 +17,3 @@ module AsyncRequests
     end
   end
 end
-

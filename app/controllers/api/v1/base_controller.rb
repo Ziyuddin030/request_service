@@ -14,11 +14,11 @@ module Api
       end
 
       rescue_from ActionController::ParameterMissing do |e|
-        render json: bad_request_payload([e.message]), status: :bad_request
+        render json: bad_request_payload([ e.message ]), status: :bad_request
       end
 
       rescue_from ActionDispatch::Http::Parameters::ParseError do
-        render json: bad_request_payload(["Invalid JSON payload"]), status: :bad_request
+        render json: bad_request_payload([ "Invalid JSON payload" ]), status: :bad_request
       end
 
       rescue_from ActiveRecord::RecordNotFound do |e|
@@ -43,9 +43,9 @@ module Api
         when AsyncRequests::Errors::NotFoundError
           { error: "not_found", message: exception.message }
         when ActionController::ParameterMissing
-          bad_request_payload([exception.message])
+          bad_request_payload([ exception.message ])
         when ActionDispatch::Http::Parameters::ParseError
-          bad_request_payload(["Invalid JSON payload"])
+          bad_request_payload([ "Invalid JSON payload" ])
         when ActiveRecord::RecordNotFound
           { error: "not_found", message: exception.message }
         when ActiveRecord::RecordInvalid
@@ -89,4 +89,3 @@ module Api
     end
   end
 end
-

@@ -11,4 +11,3 @@ class FixPayloadDigestIndex < ActiveRecord::Migration[8.1]
               name: INDEX_NAME
   end
 end
-

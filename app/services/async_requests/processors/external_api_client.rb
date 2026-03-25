@@ -20,7 +20,7 @@ module AsyncRequests
         @open_timeout_s = open_timeout_s.clamp(0.1, 120.0)
         @read_timeout_s = read_timeout_s.clamp(0.1, 300.0)
         raw = simulated_latency_ms
-        @simulated_latency_ms = [[raw, MAX_SIMULATED_LATENCY_MS].min, 0].max
+        @simulated_latency_ms = [ [ raw, MAX_SIMULATED_LATENCY_MS ].min, 0 ].max
       end
 
       # POSTs JSON when ASYNC_REQUEST_DOWNSTREAM_URL is set (timeouts, 4xx → non-retryable).

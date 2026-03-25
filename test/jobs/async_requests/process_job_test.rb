@@ -188,7 +188,7 @@ class ProcessJobTest < ActiveSupport::TestCase
 
     block = AsyncRequests::ProcessJob.sidekiq_retries_exhausted_block
     assert block
-    block.call({ "args" => [record.id] }, StandardError.new("final"))
+    block.call({ "args" => [ record.id ] }, StandardError.new("final"))
 
     record.reload
     assert_not_nil record.retries_exhausted_at
@@ -219,6 +219,4 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert_equal "completed", record.status
     assert_not_nil record.processed_at
   end
-
 end
-

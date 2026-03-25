@@ -26,7 +26,7 @@ class CreateServiceTest < ActiveSupport::TestCase
 
           begin
             result = AsyncRequests::CreateService.new.call(idempotency_key:, payload:)
-            results << [:ok, result.dig(:data, :id)]
+            results << [ :ok, result.dig(:data, :id) ]
           end
         end
       end
@@ -107,4 +107,3 @@ class CreateServiceTest < ActiveSupport::TestCase
     assert_equal 2, AsyncRequest.where(payload: payload).count
   end
 end
-

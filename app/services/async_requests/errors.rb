@@ -11,4 +11,3 @@ module AsyncRequests
     class NonRetryableProcessingError < StandardError; end
   end
 end
-
