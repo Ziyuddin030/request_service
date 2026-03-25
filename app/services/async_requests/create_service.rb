@@ -11,8 +11,7 @@ module AsyncRequests
     end
 
     def call(idempotency_key:, payload:)
-      normalized_payload = normalize_payload(payload)
-      payload_digest = payload_digest_for(normalized_payload)
+      normalized_payload, payload_digest = AsyncRequests::CreateRequestPayload.prepare(payload)
 
       existing_by_key = @async_request_model.find_by(idempotency_key:)
       return duplicate_response_by_key(existing_by_key, payload_digest) if existing_by_key
@@ -29,8 +28,11 @@ module AsyncRequests
       existing_by_key = @async_request_model.find_by(idempotency_key:)
       return duplicate_response_by_key(existing_by_key, payload_digest) if existing_by_key
 
-      existing_inflight = find_duplicate_inflight_by_payload_digest!(payload_digest)
-      duplicate_response(existing_inflight)
+      existing_inflight = find_duplicate_inflight_by_payload_digest(payload_digest)
+      return duplicate_response(existing_inflight) if existing_inflight
+
+      raise AsyncRequests::Errors::InflightDedupeRaceError,
+            "Concurrent create race; retry with the same idempotency_key"
     rescue ActiveRecord::RecordInvalid => e
       if taken_idempotency_key?(e)
         existing_by_key = @async_request_model.find_by!(idempotency_key:)
@@ -42,23 +44,8 @@ module AsyncRequests
 
     private
 
-    def normalize_payload(payload)
-      return {} if payload.nil?
-
-      hash = payload.respond_to?(:to_h) ? payload.to_h : payload
-      hash.deep_stringify_keys
-    end
-
-    def payload_digest_for(normalized_payload)
-      AsyncRequests::Utils::PayloadDigest.call(normalized_payload)
-    end
-
     def find_duplicate_inflight_by_payload_digest(payload_digest)
       @async_request_model.find_by(payload_digest:, status: %i[pending processing])
-    end
-
-    def find_duplicate_inflight_by_payload_digest!(payload_digest)
-      @async_request_model.find_by!(payload_digest:, status: %i[pending processing])
     end
 
     def taken_idempotency_key?(record_invalid_exception)
@@ -71,9 +58,7 @@ module AsyncRequests
               "idempotency_key already exists with a different payload"
       end
 
-      @logger.replayed(record: existing_by_key)
-      # If the same idempotency_key is replayed after failure, enqueue again
-      # so Sidekiq can retry processing the existing record.
+      # Replay after failure: enqueue here; pending replays rely on duplicate_response only.
       enqueue_processor(existing_by_key) if existing_by_key.failed?
 
       duplicate_response(existing_by_key)
@@ -81,11 +66,20 @@ module AsyncRequests
 
     def duplicate_response(existing)
       @logger.replayed(record: existing)
+      # If we dedupe to an existing in-flight request, ensure a job exists.
+      # This prevents getting stuck with a `pending` row if the first enqueue failed.
+      enqueue_processor(existing) if existing.pending?
       { status: :accepted, data: { id: existing.id, status: existing.status } }
     end
 
     def enqueue_processor(record)
       @processor_job.perform_async(record.id)
+    rescue StandardError => e
+      Rails.logger.error(
+        "[AsyncRequests::CreateService] enqueue_failed async_request_id=#{record.id} " \
+        "error_class=#{e.class.name} message=#{e.message}"
+      )
+      raise
     end
   end
 end

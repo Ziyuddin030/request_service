@@ -1,12 +1,12 @@
 module Api
   module V1
     class BaseController < ApplicationController
-      rescue_from ActionController::InvalidAuthenticityToken do |e|
-        render json: { error: "invalid_csrf_token", message: e.message }, status: :forbidden
-      end
-
       rescue_from AsyncRequests::Errors::DuplicateIdempotencyKeyError do |e|
         render json: { error: "duplicate_idempotency_key", message: e.message }, status: :conflict
+      end
+
+      rescue_from AsyncRequests::Errors::InflightDedupeRaceError do |e|
+        render json: { error: "conflict", message: e.message }, status: :conflict
       end
 
       rescue_from AsyncRequests::Errors::NotFoundError do |e|
@@ -14,11 +14,11 @@ module Api
       end
 
       rescue_from ActionController::ParameterMissing do |e|
-        render json: { error: "bad_request", message: e.message }, status: :bad_request
+        render json: bad_request_payload([e.message]), status: :bad_request
       end
 
       rescue_from ActionDispatch::Http::Parameters::ParseError do
-        render json: { error: "bad_request", message: "Invalid JSON payload" }, status: :bad_request
+        render json: bad_request_payload(["Invalid JSON payload"]), status: :bad_request
       end
 
       rescue_from ActiveRecord::RecordNotFound do |e|
@@ -26,7 +26,7 @@ module Api
       end
 
       rescue_from ActiveRecord::RecordInvalid do |e|
-        render json: { error: "bad_request", message: e.record.errors.full_messages }, status: :bad_request
+        render json: bad_request_payload(e.record.errors.full_messages), status: :bad_request
       end
 
       rescue_from StandardError do |e|
@@ -43,15 +43,15 @@ module Api
         when AsyncRequests::Errors::NotFoundError
           { error: "not_found", message: exception.message }
         when ActionController::ParameterMissing
-          { error: "bad_request", message: exception.message }
+          bad_request_payload([exception.message])
         when ActionDispatch::Http::Parameters::ParseError
-          { error: "bad_request", message: "Invalid JSON payload" }
+          bad_request_payload(["Invalid JSON payload"])
         when ActiveRecord::RecordNotFound
           { error: "not_found", message: exception.message }
         when ActiveRecord::RecordInvalid
-          { error: "bad_request", message: exception.record.errors.full_messages }
-        when ActionController::InvalidAuthenticityToken
-          { error: "invalid_csrf_token", message: exception.message }
+          bad_request_payload(exception.record.errors.full_messages)
+        when AsyncRequests::Errors::InflightDedupeRaceError
+          { error: "conflict", message: exception.message }
         else
           { error: "internal_server_error", message: "Request processing failed" }
         end
@@ -71,11 +71,20 @@ module Api
           :not_found
         when ActiveRecord::RecordInvalid
           :bad_request
-        when ActionController::InvalidAuthenticityToken
-          :forbidden
+        when AsyncRequests::Errors::InflightDedupeRaceError
+          :conflict
         else
           :internal_server_error
         end
+      end
+
+      def bad_request_payload(full_messages)
+        msgs = Array(full_messages)
+        {
+          error: "bad_request",
+          message: msgs.join("; "),
+          details: msgs
+        }
       end
     end
   end

@@ -34,6 +34,41 @@ class AsyncRequestsControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "show returns 200 with safe presentation" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-show-api-1",
+      status: :completed,
+      payload: { "x" => 1 },
+      response: { "ok" => true },
+      processed_at: Time.current
+    )
+
+    get "/api/v1/async_requests/#{record.id}",
+      headers: API_HEADERS
+
+    assert_response :ok
+    body = JSON.parse(response.body)
+    assert_equal record.id, body["id"]
+    assert_equal "idem-show-api-1", body["idempotency_key"]
+    assert_equal "completed", body["status"]
+    assert_equal false, body["may_sidekiq_retry"]
+    assert body["created_at"].present?
+    assert_not body.key?("payload_digest")
+  end
+
+  test "show returns 404 when missing" do
+    AsyncRequest.delete_all
+
+    get "/api/v1/async_requests/999999",
+      headers: API_HEADERS
+
+    assert_response :not_found
+    body = JSON.parse(response.body)
+    assert_equal "not_found", body["error"]
+  end
+
   test "duplicate idempotency_key returns 409 with proper error message" do
     AsyncRequest.delete_all
 
@@ -233,6 +268,53 @@ class AsyncRequestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "cancelled", AsyncRequest.find(record.id).status
   end
 
+  test "cancel does not overwrite completed requests" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-cancel-completed-1",
+      status: :completed,
+      payload: { "foo" => "bar" },
+      response: { "processed" => true },
+      processed_at: Time.current
+    )
+
+    post "/api/v1/async_requests/#{record.id}/cancel",
+      params: {},
+      headers: API_HEADERS,
+      as: :json
+
+    assert_response :accepted
+
+    body = JSON.parse(response.body)
+    assert_equal record.id, body["id"]
+    assert_equal "completed", body["status"]
+    assert_equal "completed", AsyncRequest.find(record.id).status
+  end
+
+  test "cancel does not overwrite failed requests" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-cancel-failed-1",
+      status: :failed,
+      payload: { "foo" => "bar" },
+      response: { "error" => "Downstream failure" }
+    )
+
+    post "/api/v1/async_requests/#{record.id}/cancel",
+      params: {},
+      headers: API_HEADERS,
+      as: :json
+
+    assert_response :accepted
+
+    body = JSON.parse(response.body)
+    assert_equal record.id, body["id"]
+    assert_equal "failed", body["status"]
+    assert_equal "failed", AsyncRequest.find(record.id).status
+  end
+
   test "cancel returns 404 when record does not exist" do
     AsyncRequest.delete_all
 
@@ -278,7 +360,19 @@ class AsyncRequestsControllerTest < ActionDispatch::IntegrationTest
 
     body = JSON.parse(response.body)
     assert_equal "bad_request", body["error"]
-    assert_match(/idempotency/i, body["message"].join(" "))
+    assert_match(/idempotency/i, body["message"].to_s)
+    assert body["details"].is_a?(Array)
+  end
+
+  test "show returns 400 for non-numeric id" do
+    AsyncRequest.delete_all
+
+    get "/api/v1/async_requests/not-a-number",
+      headers: API_HEADERS
+
+    assert_response :bad_request
+    body = JSON.parse(response.body)
+    assert_equal "bad_request", body["error"]
   end
 end
 

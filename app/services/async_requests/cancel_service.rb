@@ -7,9 +7,16 @@ module AsyncRequests
 
     def call(async_request_id:)
       record = @async_request_model.find(async_request_id)
-      record.update!(status: :cancelled)
-      @logger.cancelled(record: record)
-      record
+      record.with_lock do
+        record.reload
+
+        # Terminal outcomes: do not move cancelled/completed/failed to cancelled.
+        next record if record.cancelled? || record.completed? || record.failed?
+
+        record.update!(status: :cancelled, processing_started_at: nil, processing_lease_jid: nil)
+        @logger.cancelled(record: record)
+        record
+      end
     rescue ActiveRecord::RecordNotFound
       raise AsyncRequests::Errors::NotFoundError, "async_request not found"
     end

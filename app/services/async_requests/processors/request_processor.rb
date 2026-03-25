@@ -5,8 +5,7 @@ module AsyncRequests
         @external_client = external_client
       end
 
-      # Single responsibility: transform an AsyncRequest into a downstream result.
-      # @return [Hash] structured processor response
+      # @return [Hash] must include key +:response+ (downstream body to persist on AsyncRequest#response)
       def process(async_request)
         payload = async_request.payload || {}
 

@@ -1,0 +1,5 @@
+# Run: bundle exec sidekiq -C config/sidekiq.yml
+:concurrency: 5
+:queues:
+  - [async_requests, 2]
+  - [default, 1]

@@ -23,9 +23,21 @@ module AsyncRequests
         end
       end
 
+      def reclaimed_stale_processing(record:)
+        with_tags(record) do
+          @logger.info("async_request.reclaimed_stale_processing")
+        end
+      end
+
       def completed(record:)
         with_tags(record) do
           @logger.info("async_request.completed processed_at=#{record.processed_at}")
+        end
+      end
+
+      def completion_suppressed(record:, reason:)
+        with_tags(record) do
+          @logger.info("async_request.completion_suppressed reason=#{reason}")
         end
       end
 

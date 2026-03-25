@@ -7,7 +7,7 @@ Rails.application.routes.draw do
 
   namespace :api do
     namespace :v1 do
-      resources :async_requests, only: [:create] do
+      resources :async_requests, only: %i[create show] do
         post :cancel, on: :member
       end
     end

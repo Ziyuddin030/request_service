@@ -1,4 +1,6 @@
 class AsyncRequest < ApplicationRecord
+  MAX_PAYLOAD_JSON_BYTES = 512_000
+
   enum :status, {
     pending: "pending",
     processing: "processing",
@@ -9,11 +11,12 @@ class AsyncRequest < ApplicationRecord
 
   validates :idempotency_key, presence: true, uniqueness: true
   validates :payload_digest, presence: true
+  validate :payload_json_size_cap
 
   before_validation :set_payload_digest
 
   def inflight?
-    !completed? && !cancelled?
+    pending? || processing?
   end
 
   private
@@ -22,6 +25,15 @@ class AsyncRequest < ApplicationRecord
     return if payload_digest.present?
 
     self.payload_digest = AsyncRequests::Utils::PayloadDigest.call(payload || {})
+  end
+
+  def payload_json_size_cap
+    return if payload.nil?
+
+    size = JSON.generate(payload).bytesize
+    return if size <= MAX_PAYLOAD_JSON_BYTES
+
+    errors.add(:payload, "exceeds maximum serialized size (#{MAX_PAYLOAD_JSON_BYTES} bytes)")
   end
 end
 

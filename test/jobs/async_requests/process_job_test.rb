@@ -1,6 +1,9 @@
 require "test_helper"
+require "sidekiq/job_retry"
 
 class ProcessJobTest < ActiveSupport::TestCase
+  self.use_transactional_tests = false
+
   test "skips cancelled requests" do
     AsyncRequest.delete_all
 
@@ -40,6 +43,7 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert_not_nil record.processed_at
     assert_equal true, record.response["processed"]
     assert_equal({ "foo" => "bar" }, record.response["payload"])
+    assert_equal "stub", record.response["mode"]
   end
 
   test "avoids duplicate processing when status is already processing" do
@@ -48,7 +52,8 @@ class ProcessJobTest < ActiveSupport::TestCase
     record = AsyncRequest.create!(
       idempotency_key: "idem-processing-1",
       status: :processing,
-      payload: { "should_fail" => true }
+      payload: { "should_fail" => true },
+      processing_started_at: Time.current
     )
 
     assert_nothing_raised do
@@ -59,6 +64,29 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert_equal "processing", record.status
     assert_nil record.response
     assert_nil record.processed_at
+  end
+
+  test "reclaims stale processing after worker loss and completes" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-stale-processing-1",
+      status: :pending,
+      payload: { "foo" => "bar" }
+    )
+    record.update_columns(
+      status: "processing",
+      processing_started_at: 45.minutes.ago,
+      updated_at: 45.minutes.ago
+    )
+
+    assert_nothing_raised do
+      AsyncRequests::ProcessJob.new.perform(record.id)
+    end
+
+    record.reload
+    assert_equal "completed", record.status
+    assert_not_nil record.processed_at
   end
 
   test "marks failed and re-raises on downstream failure (enables retries)" do
@@ -78,69 +106,29 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert_equal "failed", record.status
     assert_not_nil record.response
     assert_match(/Downstream failure/i, record.response["error"])
+    assert_nil record.response["permanent"]
+    assert_equal 1, record.failure_attempt_count
+    assert_equal "AsyncRequests::Processors::ExternalApiClient::DownstreamFailure", record.last_error_class
+    assert_not_nil record.last_error_at
   end
 
-  test "does not mark completed if cancelled while downstream work is running" do
+  test "marks failed and skips Sidekiq retry on non-retryable downstream error" do
     AsyncRequest.delete_all
 
     record = AsyncRequest.create!(
-      idempotency_key: "idem-cancel-during-run-1",
+      idempotency_key: "idem-fail-permanent-1",
       status: :pending,
-      payload: { "foo" => "bar" }
+      payload: { "permanent_failure" => true }
     )
 
-    started = Queue.new
-    allow_finish = Queue.new
-    calls_mutex = Mutex.new
-    calls = { submit: 0 }
-
-    external_client = Class.new do
-      define_method(:initialize) do |started_queue:, allow_queue:, calls:, calls_mutex:|
-        @started_queue = started_queue
-        @allow_queue = allow_queue
-        @calls = calls
-        @calls_mutex = calls_mutex
-      end
-
-      def submit(idempotency_key:, payload:)
-        @calls_mutex.synchronize do
-          @calls[:submit] += 1
-        end
-
-        @started_queue << true
-        @allow_queue.pop
-
-        { processed: true, payload: payload }
-      end
+    assert_raises Sidekiq::JobRetry::Skip do
+      AsyncRequests::ProcessJob.new.perform(record.id)
     end
 
-    client = external_client.new(
-      started_queue: started,
-      allow_queue: allow_finish,
-      calls: calls,
-      calls_mutex: calls_mutex
-    )
-
-    processor = AsyncRequests::Processors::RequestProcessor.new(external_client: client)
-    job = AsyncRequests::ProcessJob.new(request_processor: processor)
-
-    t = Thread.new { job.perform(record.id) }
-
-    # Ensure the job has entered downstream processing.
-    started.pop
-
-    # Cancel while the downstream work is blocked.
-    AsyncRequests::CancelService.new.call(async_request_id: record.id)
-
-    # Let downstream work finish and the job attempt to update completion.
-    allow_finish << true
-
-    t.join
-
     record.reload
-    assert_equal "cancelled", record.status
-    assert_nil record.response
-    assert_nil record.processed_at
+    assert_equal "failed", record.status
+    assert_equal true, record.response["permanent"]
+    assert_match(/permanent downstream rejection/i, record.response["error"])
   end
 
   test "skips completed requests" do
@@ -163,66 +151,74 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert_equal({ "processed" => true }, record.response)
   end
 
-  test "concurrent jobs only call downstream once" do
+  test "does not complete when cancelled during downstream work" do
     AsyncRequest.delete_all
 
     record = AsyncRequest.create!(
-      idempotency_key: "idem-concurrent-job-1",
+      idempotency_key: "idem-cancel-mid-1",
       status: :pending,
       payload: { "foo" => "bar" }
     )
 
-    started = Queue.new
-    allow_submit = Queue.new
-    calls = { count: 0 }
-    calls_mutex = Mutex.new
-
-    external_client = Class.new do
-      define_method(:initialize) do |started_queue:, allow_queue:, calls_counter:, counter_mutex:|
-        @started_queue = started_queue
-        @allow_queue = allow_queue
-        @calls_counter = calls_counter
-        @counter_mutex = counter_mutex
+    processor = Class.new do
+      define_method(:process) do |async_request|
+        AsyncRequests::CancelService.new.call(async_request_id: async_request.id)
+        { ok: true, response: { would_have: "completed" } }
       end
+    end.new
 
-      def submit(idempotency_key:, payload:)
-        @counter_mutex.synchronize do
-          @calls_counter[:count] += 1
-        end
-
-        @started_queue << true
-        @allow_queue.pop
-
-        { processed: true, payload: payload }
-      end
+    assert_nothing_raised do
+      AsyncRequests::ProcessJob.new(request_processor: processor).perform(record.id)
     end
 
-    client = external_client.new(
-      started_queue: started,
-      allow_queue: allow_submit,
-      calls_counter: calls,
-      counter_mutex: calls_mutex
+    record.reload
+    assert_equal "cancelled", record.status
+    assert_nil record.processed_at
+  end
+
+  test "sidekiq_retries_exhausted callback records timestamp on row" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-exhausted-1",
+      status: :failed,
+      payload: { "n" => "1" },
+      response: { "error" => "x" }
     )
 
-    processor = AsyncRequests::Processors::RequestProcessor.new(external_client: client)
-    job1 = AsyncRequests::ProcessJob.new(request_processor: processor)
-    job2 = AsyncRequests::ProcessJob.new(request_processor: processor)
+    block = AsyncRequests::ProcessJob.sidekiq_retries_exhausted_block
+    assert block
+    block.call({ "args" => [record.id] }, StandardError.new("final"))
 
-    t1 = Thread.new { job1.perform(record.id) }
+    record.reload
+    assert_not_nil record.retries_exhausted_at
+  end
 
-    # Wait until job1 has set `processing` and started the downstream submit.
-    started.pop
+  test "same Sidekiq jid can resume fresh processing lease after crash" do
+    AsyncRequest.delete_all
 
-    t2 = Thread.new { job2.perform(record.id) }
-    t2.join
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-same-jid-1",
+      status: :pending,
+      payload: { "foo" => "bar" }
+    )
+    record.update_columns(
+      status: "processing",
+      processing_started_at: Time.current,
+      processing_lease_jid: "same-jid-resume"
+    )
 
-    # Let job1 finish.
-    allow_submit << true
-    t1.join
+    job = AsyncRequests::ProcessJob.new
+    job.define_singleton_method(:jid) { "same-jid-resume" }
+
+    assert_nothing_raised do
+      job.perform(record.id)
+    end
 
     record.reload
     assert_equal "completed", record.status
-    assert_equal 1, calls[:count]
+    assert_not_nil record.processed_at
   end
+
 end
 

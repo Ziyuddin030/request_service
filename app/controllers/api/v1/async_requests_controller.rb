@@ -6,12 +6,30 @@ module Api
         render json: result.fetch(:data), status: result.fetch(:status)
       end
 
+      def show
+        id = parse_async_request_id
+        return unless id
+
+        data = AsyncRequests::ShowService.new.call(async_request_id: id)
+        render json: data, status: :ok
+      end
+
       def cancel
-        record = AsyncRequests::CancelService.new.call(async_request_id: params[:id])
+        id = parse_async_request_id
+        return unless id
+
+        record = AsyncRequests::CancelService.new.call(async_request_id: id)
         render json: { id: record.id, status: record.status }, status: :accepted
       end
 
       private
+
+      def parse_async_request_id
+        Integer(params[:id])
+      rescue ArgumentError, TypeError
+        render json: { error: "bad_request", message: "Invalid async_request id", details: [] }, status: :bad_request
+        nil
+      end
 
       def async_request_params
         # `payload` is a JSON object (hash). Strong params requires the nested shape.
