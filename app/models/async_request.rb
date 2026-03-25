@@ -1,5 +1,5 @@
 class AsyncRequest < ApplicationRecord
-  enum status: {
+  enum :status, {
     pending: "pending",
     processing: "processing",
     completed: "completed",
