@@ -80,6 +80,69 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert_match(/Downstream failure/i, record.response["error"])
   end
 
+  test "does not mark completed if cancelled while downstream work is running" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-cancel-during-run-1",
+      status: :pending,
+      payload: { "foo" => "bar" }
+    )
+
+    started = Queue.new
+    allow_finish = Queue.new
+    calls_mutex = Mutex.new
+    calls = { submit: 0 }
+
+    external_client = Class.new do
+      define_method(:initialize) do |started_queue:, allow_queue:, calls:, calls_mutex:|
+        @started_queue = started_queue
+        @allow_queue = allow_queue
+        @calls = calls
+        @calls_mutex = calls_mutex
+      end
+
+      def submit(idempotency_key:, payload:)
+        @calls_mutex.synchronize do
+          @calls[:submit] += 1
+        end
+
+        @started_queue << true
+        @allow_queue.pop
+
+        { processed: true, payload: payload }
+      end
+    end
+
+    client = external_client.new(
+      started_queue: started,
+      allow_queue: allow_finish,
+      calls: calls,
+      calls_mutex: calls_mutex
+    )
+
+    processor = AsyncRequests::Processors::RequestProcessor.new(external_client: client)
+    job = AsyncRequests::ProcessJob.new(request_processor: processor)
+
+    t = Thread.new { job.perform(record.id) }
+
+    # Ensure the job has entered downstream processing.
+    started.pop
+
+    # Cancel while the downstream work is blocked.
+    AsyncRequests::CancelService.new.call(async_request_id: record.id)
+
+    # Let downstream work finish and the job attempt to update completion.
+    allow_finish << true
+
+    t.join
+
+    record.reload
+    assert_equal "cancelled", record.status
+    assert_nil record.response
+    assert_nil record.processed_at
+  end
+
   test "skips completed requests" do
     AsyncRequest.delete_all
 

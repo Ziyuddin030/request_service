@@ -66,6 +66,152 @@ class AsyncRequestsControllerTest < ActionDispatch::IntegrationTest
     assert_match(/already exists/i, body["message"])
   end
 
+  test "same payload with different idempotency keys returns existing inflight request (202)" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-payload-dup-1",
+      status: :pending,
+      payload: { "foo" => "bar" }
+    )
+
+    post "/api/v1/async_requests",
+      params: {
+        async_request: {
+          idempotency_key: "idem-payload-dup-2",
+          payload: { "foo" => "bar" }
+        }
+      },
+      headers: API_HEADERS,
+      as: :json
+
+    assert_response :accepted
+
+    body = JSON.parse(response.body)
+    assert_equal record.id, body["id"]
+    assert_equal "pending", body["status"]
+
+    assert_equal 1, AsyncRequest.where(idempotency_key: ["idem-payload-dup-1", "idem-payload-dup-2"]).count
+  end
+
+  test "same payload with different idempotency keys creates new row if completed/cancelled" do
+    AsyncRequest.delete_all
+
+    completed = AsyncRequest.create!(
+      idempotency_key: "idem-payload-terminal-1",
+      status: :completed,
+      payload: { "foo" => "bar" },
+      response: { "processed" => true },
+      processed_at: Time.current
+    )
+
+    assert_difference -> { AsyncRequest.count }, 1 do
+      post "/api/v1/async_requests",
+        params: {
+          async_request: {
+            idempotency_key: "idem-payload-terminal-2",
+            payload: { "foo" => "bar" }
+          }
+        },
+        headers: API_HEADERS,
+        as: :json
+
+      assert_response :accepted
+
+      body = JSON.parse(response.body)
+      assert_equal "pending", body["status"]
+      assert_not_equal completed.id, body["id"]
+    end
+  end
+
+  test "same payload with different idempotency keys creates new row when existing request is failed" do
+    Sidekiq::Worker.clear_all
+    AsyncRequest.delete_all
+
+    failed = AsyncRequest.create!(
+      idempotency_key: "idem-failed-1",
+      status: :failed,
+      payload: { "foo" => "bar" },
+      response: { "error" => "Downstream failure" },
+      processed_at: Time.current
+    )
+
+    post "/api/v1/async_requests",
+      params: {
+        async_request: {
+          idempotency_key: "idem-failed-2",
+          payload: { "foo" => "bar" }
+        }
+      },
+      headers: API_HEADERS,
+      as: :json
+
+    assert_response :accepted
+
+    body = JSON.parse(response.body)
+    assert_not_equal failed.id, body["id"]
+    assert_equal "pending", body["status"]
+
+    assert_equal 2, AsyncRequest.where(idempotency_key: ["idem-failed-1", "idem-failed-2"]).count
+    assert_equal 1, AsyncRequests::ProcessJob.jobs.size
+  end
+
+  test "duplicate idempotency_key with same payload returns 202 for completed" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-replay-completed-1",
+      status: :completed,
+      payload: { "foo" => "bar" },
+      response: { processed: true },
+      processed_at: Time.current
+    )
+
+    post "/api/v1/async_requests",
+      params: {
+        async_request: {
+          idempotency_key: "idem-replay-completed-1",
+          payload: { "foo" => "bar" }
+        }
+      },
+      headers: API_HEADERS,
+      as: :json
+
+    assert_response :accepted
+
+    body = JSON.parse(response.body)
+    assert_equal record.id, body["id"]
+    assert_equal "completed", body["status"]
+  end
+
+  test "duplicate idempotency_key with same payload returns 202 for cancelled" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-replay-cancelled-1",
+      status: :cancelled,
+      payload: { "foo" => "bar" },
+      response: nil,
+      processed_at: nil
+    )
+
+    post "/api/v1/async_requests",
+      params: {
+        async_request: {
+          idempotency_key: "idem-replay-cancelled-1",
+          payload: { "foo" => "bar" }
+        }
+      },
+      headers: API_HEADERS,
+      as: :json
+
+    assert_response :accepted
+
+    body = JSON.parse(response.body)
+    assert_equal record.id, body["id"]
+    assert_equal "cancelled", body["status"]
+  end
+
   test "cancel returns 202 and updates status to cancelled" do
     record = AsyncRequest.create!(
       idempotency_key: "idem-cancel-1",

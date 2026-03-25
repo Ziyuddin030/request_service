@@ -27,8 +27,6 @@ class CreateServiceTest < ActiveSupport::TestCase
           begin
             result = AsyncRequests::CreateService.new.call(idempotency_key:, payload:)
             results << [:ok, result.dig(:data, :id)]
-          rescue AsyncRequests::Errors::DuplicateIdempotencyKeyError => e
-            results << [:dup, e.message]
           end
         end
       end
@@ -39,14 +37,72 @@ class CreateServiceTest < ActiveSupport::TestCase
     records = AsyncRequest.where(idempotency_key:)
     assert_equal 1, records.count
 
-    ok_count = 0
+    # Both threads should succeed and return the same record id.
+    returned_ids = []
     while results.size.positive?
-      ok_count += 1 if results.pop.first == :ok
+      returned_ids << results.pop.last
     end
-
-    assert_equal 1, ok_count
+    assert_equal thread_count, returned_ids.size
+    assert_equal 1, returned_ids.uniq.size
 
     assert_equal 1, AsyncRequests::ProcessJob.jobs.size
+  end
+
+  test "same payload with different idempotency keys deduplicates while not completed/cancelled" do
+    Sidekiq::Worker.clear_all
+    AsyncRequest.delete_all
+
+    payload = { "foo" => "bar" }
+
+    results = Queue.new
+    threads = 2.times.map do |i|
+      Thread.new do
+        result = AsyncRequests::CreateService.new.call(
+          idempotency_key: "idem-payload-dedupe-#{i}",
+          payload: payload
+        )
+        results << result.dig(:data, :id)
+      end
+    end
+
+    threads.each(&:join)
+
+    ids = []
+    while results.size.positive?
+      ids << results.pop
+    end
+
+    assert_equal 1, ids.uniq.size
+    assert_equal 1, AsyncRequest.where(payload: payload).count
+    assert_equal 1, AsyncRequests::ProcessJob.jobs.size
+  end
+
+  test "same payload with different idempotency keys creates new row when existing request is failed" do
+    Sidekiq::Worker.clear_all
+    AsyncRequest.delete_all
+
+    payload = { "foo" => "bar" }
+
+    failed = AsyncRequest.create!(
+      idempotency_key: "idem-failed-seed-1",
+      status: :failed,
+      payload: payload,
+      response: { "error" => "Downstream failure" },
+      processed_at: Time.current
+    )
+
+    res1 = AsyncRequests::CreateService.new.call(
+      idempotency_key: "idem-failed-seed-2",
+      payload: payload
+    )
+    res2 = AsyncRequests::CreateService.new.call(
+      idempotency_key: "idem-failed-seed-3",
+      payload: payload
+    )
+
+    assert_not_equal failed.id, res1.dig(:data, :id)
+    assert_not_equal failed.id, res2.dig(:data, :id)
+    assert_equal 2, AsyncRequest.where(payload: payload).count
   end
 end
 

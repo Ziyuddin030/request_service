@@ -10,16 +10,18 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_03_25_154132) do
+ActiveRecord::Schema[8.1].define(version: 2026_03_25_172338) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
   create_table "async_requests", force: :cascade do |t|
     t.string "idempotency_key", null: false
     t.jsonb "payload"
+    t.string "payload_digest", null: false
     t.datetime "processed_at"
     t.jsonb "response"
     t.string "status", default: "pending", null: false
     t.index ["idempotency_key"], name: "index_async_requests_on_idempotency_key", unique: true
+    t.index ["payload_digest"], name: "idx_async_requests_payload_digest_inflight_uniq", unique: true, where: "((status)::text = ANY ((ARRAY['pending'::character varying, 'processing'::character varying])::text[]))"
   end
 end
