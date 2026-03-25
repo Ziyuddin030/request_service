@@ -70,7 +70,7 @@ class ProcessJobTest < ActiveSupport::TestCase
       payload: { "should_fail" => true }
     )
 
-    assert_raises RuntimeError do
+    assert_raises AsyncRequests::Processors::ExternalApiClient::DownstreamFailure do
       AsyncRequests::ProcessJob.new.perform(record.id)
     end
 
@@ -98,6 +98,68 @@ class ProcessJobTest < ActiveSupport::TestCase
     record.reload
     assert_equal "completed", record.status
     assert_equal({ "processed" => true }, record.response)
+  end
+
+  test "concurrent jobs only call downstream once" do
+    AsyncRequest.delete_all
+
+    record = AsyncRequest.create!(
+      idempotency_key: "idem-concurrent-job-1",
+      status: :pending,
+      payload: { "foo" => "bar" }
+    )
+
+    started = Queue.new
+    allow_submit = Queue.new
+    calls = { count: 0 }
+    calls_mutex = Mutex.new
+
+    external_client = Class.new do
+      define_method(:initialize) do |started_queue:, allow_queue:, calls_counter:, counter_mutex:|
+        @started_queue = started_queue
+        @allow_queue = allow_queue
+        @calls_counter = calls_counter
+        @counter_mutex = counter_mutex
+      end
+
+      def submit(idempotency_key:, payload:)
+        @counter_mutex.synchronize do
+          @calls_counter[:count] += 1
+        end
+
+        @started_queue << true
+        @allow_queue.pop
+
+        { processed: true, payload: payload }
+      end
+    end
+
+    client = external_client.new(
+      started_queue: started,
+      allow_queue: allow_submit,
+      calls_counter: calls,
+      counter_mutex: calls_mutex
+    )
+
+    processor = AsyncRequests::Processors::RequestProcessor.new(external_client: client)
+    job1 = AsyncRequests::ProcessJob.new(request_processor: processor)
+    job2 = AsyncRequests::ProcessJob.new(request_processor: processor)
+
+    t1 = Thread.new { job1.perform(record.id) }
+
+    # Wait until job1 has set `processing` and started the downstream submit.
+    started.pop
+
+    t2 = Thread.new { job2.perform(record.id) }
+    t2.join
+
+    # Let job1 finish.
+    allow_submit << true
+    t1.join
+
+    record.reload
+    assert_equal "completed", record.status
+    assert_equal 1, calls[:count]
   end
 end
 

@@ -2,6 +2,7 @@ require "test_helper"
 
 class CreateServiceTest < ActiveSupport::TestCase
   test "concurrent create does not duplicate records" do
+    Sidekiq::Worker.clear_all
     AsyncRequest.delete_all
 
     idempotency_key = "idem-concurrent-1"
@@ -44,6 +45,8 @@ class CreateServiceTest < ActiveSupport::TestCase
     end
 
     assert_equal 1, ok_count
+
+    assert_equal 1, AsyncRequests::ProcessJob.jobs.size
   end
 end
 

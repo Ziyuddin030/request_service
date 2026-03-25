@@ -4,6 +4,10 @@ module AsyncRequests
 
     sidekiq_options retry: 5
 
+    def initialize(request_processor: AsyncRequests::Processors::RequestProcessor.new)
+      @request_processor = request_processor
+    end
+
     def perform(async_request_id)
       record = AsyncRequest.find(async_request_id)
       return if record.cancelled? || record.completed?
@@ -23,8 +27,7 @@ module AsyncRequests
         return
       end
 
-      processor = AsyncRequests::Processors::RequestProcessor.new
-      response = processor.process(record)
+      processor_result = @request_processor.process(record)
 
       # Mark as completed only if the request hasn't been cancelled/completed
       # while we were processing downstream work.
@@ -34,7 +37,7 @@ module AsyncRequests
 
         record.update!(
           status: :completed,
-          response: response,
+          response: processor_result.fetch(:response),
           processed_at: Time.current
         )
       end
