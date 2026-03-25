@@ -1,8 +1,13 @@
 module AsyncRequests
   class CreateService
-    def initialize(async_request_model: AsyncRequest, processor_job: AsyncRequests::ProcessJob)
+    def initialize(
+      async_request_model: AsyncRequest,
+      processor_job: AsyncRequests::ProcessJob,
+      logger: AsyncRequests::Utils::RequestLifecycleLogger.new
+    )
       @async_request_model = async_request_model
       @processor_job = processor_job
+      @logger = logger
     end
 
     def call(idempotency_key:, payload:)
@@ -17,6 +22,7 @@ module AsyncRequests
 
       record = @async_request_model.create!(idempotency_key:, payload: normalized_payload, status: :pending)
       enqueue_processor(record)
+      @logger.created(record: record)
 
       { status: :accepted, data: { id: record.id, status: record.status } }
     rescue ActiveRecord::RecordNotUnique
@@ -65,6 +71,7 @@ module AsyncRequests
               "idempotency_key already exists with a different payload"
       end
 
+      @logger.replayed(record: existing_by_key)
       # If the same idempotency_key is replayed after failure, enqueue again
       # so Sidekiq can retry processing the existing record.
       enqueue_processor(existing_by_key) if existing_by_key.failed?
@@ -73,6 +80,7 @@ module AsyncRequests
     end
 
     def duplicate_response(existing)
+      @logger.replayed(record: existing)
       { status: :accepted, data: { id: existing.id, status: existing.status } }
     end
 

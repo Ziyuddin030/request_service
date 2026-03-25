@@ -4,8 +4,12 @@ module AsyncRequests
 
     sidekiq_options retry: 5
 
-    def initialize(request_processor: AsyncRequests::Processors::RequestProcessor.new)
+    def initialize(
+      request_processor: AsyncRequests::Processors::RequestProcessor.new,
+      logger: AsyncRequests::Utils::RequestLifecycleLogger.new
+    )
       @request_processor = request_processor
+      @logger = logger
     end
 
     def perform(async_request_id)
@@ -20,6 +24,7 @@ module AsyncRequests
           return false if record.processing?
 
           record.update!(status: :processing)
+          @logger.processing(record: record)
           true
         end
         return unless will_process
@@ -40,6 +45,7 @@ module AsyncRequests
           response: processor_result.fetch(:response),
           processed_at: Time.current
         )
+        @logger.completed(record: record)
       end
     rescue ActiveRecord::RecordNotFound
       # Record was deleted; nothing to do.
@@ -53,6 +59,7 @@ module AsyncRequests
               status: :failed,
               response: { error: e.message }
             )
+            @logger.failed(record: record, exception: e)
           end
         end
       rescue ActiveRecord::RecordNotFound
