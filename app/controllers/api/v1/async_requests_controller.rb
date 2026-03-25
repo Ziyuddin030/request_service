@@ -2,8 +2,8 @@ module Api
   module V1
     class AsyncRequestsController < BaseController
       def create
-        record = AsyncRequests::CreateService.new.call(**async_request_params)
-        render json: { id: record.id, status: record.status }, status: :accepted
+        result = AsyncRequests::CreateService.new.call(**async_request_params)
+        render json: result.fetch(:data), status: result.fetch(:status)
       end
 
       def cancel

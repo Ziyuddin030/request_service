@@ -1,14 +1,18 @@
 module AsyncRequests
   class CreateService
-    def initialize(async_request_model: AsyncRequest)
+    def initialize(async_request_model: AsyncRequest, processor_job: AsyncRequests::ProcessJob)
       @async_request_model = async_request_model
+      @processor_job = processor_job
     end
 
     def call(idempotency_key:, payload:)
-      # Fast-path check; the DB unique index is the source of truth for races.
-      raise AsyncRequests::Errors::DuplicateIdempotencyKeyError, "idempotency_key already exists" if @async_request_model.exists?(idempotency_key:)
+      record = @async_request_model.create!(idempotency_key:, payload:, status: :pending)
+      @processor_job.perform_async(record.id)
 
-      @async_request_model.create!(idempotency_key:, payload:, status: :pending)
+      {
+        status: :accepted,
+        data: { id: record.id, status: record.status }
+      }
     rescue ActiveRecord::RecordNotUnique
       raise AsyncRequests::Errors::DuplicateIdempotencyKeyError, "idempotency_key already exists"
     rescue ActiveRecord::RecordInvalid => e

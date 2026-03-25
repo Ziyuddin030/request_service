@@ -24,8 +24,8 @@ class CreateServiceTest < ActiveSupport::TestCase
           end
 
           begin
-            record = AsyncRequests::CreateService.new.call(idempotency_key:, payload:)
-            results << [:ok, record.id]
+            result = AsyncRequests::CreateService.new.call(idempotency_key:, payload:)
+            results << [:ok, result.dig(:data, :id)]
           rescue AsyncRequests::Errors::DuplicateIdempotencyKeyError => e
             results << [:dup, e.message]
           end
