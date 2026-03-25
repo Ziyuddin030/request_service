@@ -189,6 +189,105 @@ If the row was already **`completed`** / **`failed`**, the JSON reflects the **u
 
 ---
 
+## Curl examples (local)
+
+Set a base URL (adjust host/port if needed):
+
+```bash
+export BASE=http://localhost:3000
+```
+
+**Health**
+
+```bash
+curl -sS "$BASE/up"
+```
+
+**Create** (202 + `id` — use Sidekiq in another terminal or row stays `pending`)
+
+```bash
+curl -sS -w "\nHTTP %{http_code}\n" -X POST "$BASE/api/v1/async_requests" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json" \
+  -d '{"async_request":{"idempotency_key":"curl-demo-1","payload":{"foo":"bar"}}}'
+```
+
+**Show** (replace `1` with the `id` from create)
+
+```bash
+curl -sS -w "\nHTTP %{http_code}\n" "$BASE/api/v1/async_requests/1" \
+  -H "Accept: application/json"
+```
+
+**Cancel**
+
+```bash
+curl -sS -w "\nHTTP %{http_code}\n" -X POST "$BASE/api/v1/async_requests/1/cancel" \
+  -H "Accept: application/json"
+```
+
+**409 — same idempotency key, different payload**
+
+```bash
+curl -sS -w "\nHTTP %{http_code}\n" -X POST "$BASE/api/v1/async_requests" \
+  -H "Content-Type: application/json" \
+  -d '{"async_request":{"idempotency_key":"curl-demo-1","payload":{"foo":"changed"}}}'
+```
+
+**404 — unknown id**
+
+```bash
+curl -sS -w "\nHTTP %{http_code}\n" "$BASE/api/v1/async_requests/999999" \
+  -H "Accept: application/json"
+```
+
+**Stub: retryable failure** (new idempotency key)
+
+```bash
+curl -sS -X POST "$BASE/api/v1/async_requests" \
+  -H "Content-Type: application/json" \
+  -d '{"async_request":{"idempotency_key":"curl-fail-1","payload":{"should_fail":true}}}'
+```
+
+**Stub: permanent failure (no Sidekiq retry)**
+
+```bash
+curl -sS -X POST "$BASE/api/v1/async_requests" \
+  -H "Content-Type: application/json" \
+  -d '{"async_request":{"idempotency_key":"curl-perm-1","payload":{"permanent_failure":true}}}'
+```
+
+From a browser SPA, set **`Origin`** to a host allowed by **`CORS_ORIGINS`** (or use `*` in dev only).
+
+---
+
+## Design trade-offs
+
+| Choice | Benefit | Cost / risk |
+|--------|---------|-------------|
+| **At-least-once** processing | Simple mental model; survives crashes and retries | Downstream must be **idempotent** on `idempotency_key` (or you accept duplicates). |
+| **Time + Sidekiq `jid` lease** | Recovers stuck `processing`; blocks two live workers on same row | Very **slow** jobs can be reclaimed while still running if they exceed **`ASYNC_REQUEST_STALE_PROCESSING_SECONDS`** — tune above p99 runtime or add heartbeats. |
+| **`failed` row while Sidekiq retries** | Clear last error in DB for support | **`may_sidekiq_retry`** is heuristic until **`retries_exhausted_at`** is set. |
+| **Enqueue in service (not `after_commit`)** | Easy to follow | If **Redis** is down after `INSERT`, row can be **`pending`** without a job — replays / dedupe paths try to re-enqueue. |
+| **Digest-based inflight dedupe** | One inflight row per equivalent payload | Different keys with same payload share one row — intended; clients must understand **202** points at existing `id`. |
+| **Polling (`GET`) only** | Simple to implement | No **push** notifications; clients poll or use separate messaging. |
+| **No auth in app** | Fast to ship | **Not** safe on the public internet without API gateway / JWT / keys. |
+| **Payload cap (512 KB)** | Protects DB and digest CPU | Huge documents need **object storage** + reference in `payload`. |
+
+---
+
+## Possible enhancements
+
+- **Security:** API keys, OAuth2, mTLS, or gateway auth; **rate limiting** (Rack::Attack / edge).
+- **Reliability:** **Transactional outbox** or **`after_commit`** enqueue so DB commit and job enqueue align; **Sidekiq unique jobs** for `async_request_id` to cut duplicate enqueues.
+- **Observability:** OpenTelemetry traces (**request id** → job tags), **metrics** (latency, failures by class), **structured JSON logs**, dashboards on **`retries_exhausted_at`**.
+- **Product:** **Webhooks** or SSE when status changes; **DELETE** or **PATCH** semantics for cancel; **OpenAPI** / **JSON:API** spec; **admin** list endpoint with pagination (index on **`status`, `created_at`** already helps).
+- **Processing:** **Heartbeat** column updated during long downstream calls; **dynamic stale window** per tenant; **dead-letter** queue and replay UI.
+- **Data:** **JSON Schema** validation on `payload`; encrypt sensitive columns; **soft delete** instead of hard delete for audit.
+- **Stack:** Migrate **Sidekiq 9** testing API; **`solid_queue`** if you want DB-backed jobs instead of Redis.
+
+---
+
 ## Demo / test payload flags (stub mode only)
 
 When **`ASYNC_REQUEST_DOWNSTREAM_URL`** is unset, you can use in **`payload`** for local testing:
