@@ -11,6 +11,11 @@ module Api
         return unless id
 
         data = AsyncRequests::ShowService.new.call(async_request_id: id)
+        unless data
+          render json: { error: "not_found", message: "async_request not found" }, status: :not_found
+          return
+        end
+
         render json: data, status: :ok
       end
 
@@ -19,6 +24,11 @@ module Api
         return unless id
 
         record = AsyncRequests::CancelService.new.call(async_request_id: id)
+        unless record
+          render json: { error: "not_found", message: "async_request not found" }, status: :not_found
+          return
+        end
+
         render json: { id: record.id, status: record.status }, status: :accepted
       end
 

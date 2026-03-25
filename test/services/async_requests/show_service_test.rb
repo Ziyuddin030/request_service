@@ -67,11 +67,9 @@ class ShowServiceTest < ActiveSupport::TestCase
     assert_equal false, data[:may_sidekiq_retry]
   end
 
-  test "raises NotFoundError when missing" do
+  test "returns nil when missing" do
     AsyncRequest.delete_all
 
-    assert_raises AsyncRequests::Errors::NotFoundError do
-      AsyncRequests::ShowService.new.call(async_request_id: 42)
-    end
+    assert_nil AsyncRequests::ShowService.new.call(async_request_id: 42)
   end
 end

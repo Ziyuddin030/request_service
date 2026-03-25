@@ -61,13 +61,9 @@ class CancelServiceTest < ActiveSupport::TestCase
     assert_predicate out, :failed?
   end
 
-  test "raises NotFoundError for missing id" do
+  test "returns nil for missing id" do
     AsyncRequest.delete_all
 
-    error = assert_raises AsyncRequests::Errors::NotFoundError do
-      AsyncRequests::CancelService.new.call(async_request_id: 999_999)
-    end
-
-    assert_match(/not found/i, error.message)
+    assert_nil AsyncRequests::CancelService.new.call(async_request_id: 999_999)
   end
 end

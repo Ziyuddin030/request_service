@@ -7,9 +7,10 @@ module AsyncRequests
       @async_request_model = async_request_model
     end
 
+    # @return [Hash, nil] presentation hash, or nil when the id does not exist (caller renders 404).
     def call(async_request_id:)
       record = @async_request_model.find_by(id: async_request_id)
-      raise Errors::NotFoundError, "async_request not found" unless record
+      return nil unless record
 
       present(record)
     end

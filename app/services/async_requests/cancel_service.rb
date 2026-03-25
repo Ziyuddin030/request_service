@@ -5,8 +5,11 @@ module AsyncRequests
       @logger = logger
     end
 
+    # @return [AsyncRequest, nil] updated record, or nil when id does not exist (caller renders 404).
     def call(async_request_id:)
-      record = @async_request_model.find(async_request_id)
+      record = @async_request_model.find_by(id: async_request_id)
+      return nil unless record
+
       record.with_lock do
         record.reload
 
@@ -17,8 +20,6 @@ module AsyncRequests
         @logger.cancelled(record: record)
         record
       end
-    rescue ActiveRecord::RecordNotFound
-      raise AsyncRequests::Errors::NotFoundError, "async_request not found"
     end
   end
 end
